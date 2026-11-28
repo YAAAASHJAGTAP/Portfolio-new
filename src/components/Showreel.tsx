@@ -6,8 +6,9 @@ import {onFrame} from '../lib/scroll';
 
 /**
  * The reel. The section pins and a row of videos slides sideways with the
- * scroll. A video plays with sound while the pointer is over it (or after a tap
- * on touch screens), one at a time. Each card shows only its shoot category.
+ * scroll. With a mouse, a video plays while the pointer is over it. On phones the
+ * video nearest the middle of the screen plays by itself, and a tap turns its
+ * sound off or on. Only one plays at a time. Each card shows only its shoot category.
  *
  * Every video is the same height, so they line up top and bottom. Upright ones
  * are 9:16 and landscape ones 16:9, which makes them wider: scrolling slides
@@ -15,12 +16,16 @@ import {onFrame} from '../lib/scroll';
  */
 
 const SECTION_VH = 760;
+/** Phones and touch screens, where nothing can be hovered. */
+const AUTO = '(hover: none), (max-width: 767px)';
 
 export function Showreel() {
   const rootRef = useRef<HTMLElement>(null);
   const trackRef = useRef<HTMLOListElement>(null);
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
   const activeRef = useRef(-1);
+  /** Turned off when a phone visitor taps to mute, so later videos stay quiet too. */
+  const soundRef = useRef(true);
   const barRef = useRef<HTMLSpanElement>(null);
   const countRef = useRef<HTMLSpanElement>(null);
   const [active, setActive] = useState(-1);
@@ -42,9 +47,9 @@ export function Showreel() {
     if (activeRef.current !== i) stop();
     activeRef.current = i;
     setActive(i);
-    v.muted = false;
+    v.muted = !soundRef.current;
     v.play()
-      .then(() => setBlocked(false))
+      .then(() => setBlocked(v.muted))
       .catch((err: DOMException) => {
         // Browsers refuse sound until the visitor has clicked or tapped once.
         if (err.name !== 'NotAllowedError' || activeRef.current !== i) return;
@@ -56,9 +61,10 @@ export function Showreel() {
 
   // The first click, tap or key press anywhere unlocks sound.
   useEffect(() => {
-    const unlock = () => {
+    const unlock = (e: Event) => {
+      if (e.target instanceof Element && e.target.closest('#reel button')) return;
       const v = videoRefs.current[activeRef.current];
-      if (v) v.muted = false;
+      if (v) v.muted = !soundRef.current;
       setBlocked(false);
     };
     window.addEventListener('pointerup', unlock);
@@ -80,22 +86,51 @@ export function Showreel() {
 
   useEffect(() => {
     let lastKey = '';
+    let lastY = -1;
+    const auto = window.matchMedia(AUTO);
+    const followCentre = (rect: DOMRect, vh: number) => {
+      const onStage = rect.top < vh * 0.35 && rect.bottom > vh * 0.65;
+      if (!onStage) {
+        if (activeRef.current !== -1) stop();
+        return;
+      }
+      let best = -1;
+      let distance = Infinity;
+      videoRefs.current.forEach((v, i) => {
+        if (!v) return;
+        const r = v.getBoundingClientRect();
+        const d = Math.abs(r.left + r.width / 2 - window.innerWidth / 2);
+        if (d < distance) {
+          distance = d;
+          best = i;
+        }
+      });
+      if (best !== activeRef.current) play(best);
+    };
     return onFrame(() => {
       const root = rootRef.current;
       const track = trackRef.current;
       if (!root || !track) return;
       const {p, rect, vh} = pinProgress(root);
-      if (rect.bottom < 0 || rect.top > vh) return;
+      if (rect.bottom < 0 || rect.top > vh) {
+        lastY = -1;
+        return;
+      }
       const vw = window.innerWidth;
       const k = range(p, 0.04, 0.96);
       const travel = Math.max(0, track.offsetLeft + track.scrollWidth - vw * 0.96);
       const key = `${k.toFixed(5)}:${travel}`;
-      if (key === lastKey) return;
-      lastKey = key;
-      track.style.transform = `translate3d(${-k * travel}px, 0, 0)`;
+      if (key !== lastKey) {
+        lastKey = key;
+        track.style.transform = `translate3d(${-k * travel}px, 0, 0)`;
       barRef.current!.style.transform = `scaleX(${k})`;
       const n = Math.round(clamp(k) * (reel.items.length - 1)) + 1;
       countRef.current!.textContent = String(n).padStart(2, '0');
+      }
+      if (auto.matches && window.scrollY !== lastY) {
+        lastY = window.scrollY;
+        followCentre(rect, vh);
+      }
     });
   }, []);
 
@@ -139,11 +174,20 @@ export function Showreel() {
                   onPointerEnter={(e) => hover(e, i, true)}
                   onPointerLeave={(e) => hover(e, i, false)}
                   onFocus={(e) => e.currentTarget.matches(':focus-visible') && play(i)}
-                  onBlur={() => activeRef.current === i && stop()}
-                  onClick={(e) => {
-                    const touch = (e.nativeEvent as globalThis.PointerEvent).pointerType === 'touch';
-                    if (touch && activeRef.current === i) stop();
-                    else play(i);
+                  onBlur={() => !window.matchMedia(AUTO).matches && activeRef.current === i && stop()}
+                  onClick={() => {
+                    const v = videoRefs.current[i];
+                    if (!window.matchMedia(AUTO).matches) {
+                      soundRef.current = true;
+                      play(i);
+                    } else if (v && activeRef.current === i && !v.paused) {
+                      soundRef.current = v.muted;
+                      v.muted = !soundRef.current;
+                      setBlocked(v.muted);
+                    } else {
+                      soundRef.current = true;
+                      play(i);
+                    }
                   }}
                   className={`relative block ring-1 transition-[box-shadow] duration-500 ${active === i ? 'shadow-[0_0_60px_-12px_rgb(240_180_41/0.55)] ring-gold/70' : 'ring-white/10'} cursor-pointer overflow-hidden rounded-[8px] bg-black h-[var(--long)] ${item.wide ? 'aspect-video' : 'aspect-[9/16]'}`}
                 >
@@ -161,7 +205,7 @@ export function Showreel() {
                   />
                   {active === i && blocked && (
                     <span className="absolute inset-x-0 bottom-3 mx-auto w-max rounded-full bg-ink/80 px-3 py-1.5 font-mono text-[0.625rem] tracking-[0.12em] text-white uppercase">
-                      Click for sound
+                      Tap for sound
                     </span>
                   )}
                 </button>
