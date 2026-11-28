@@ -8,7 +8,8 @@ import {onFrame} from '../lib/scroll';
  * The reel. The section pins and a row of videos slides sideways with the
  * scroll. With a mouse, a video plays while the pointer is over it. On phones the
  * video nearest the middle of the screen plays by itself, with no tap: it starts
- * muted, which iOS and Android allow, and a tap turns its sound on or off. Only one plays at a time. Each card shows only its shoot category.
+ * muted, which iOS and Android allow. The first tap anywhere on the page switches
+ * sound on for every video; after that, tapping a playing video mutes it. Only one plays at a time. Each card shows only its shoot category.
  *
  * Every video is the same height, so they line up top and bottom. Upright ones
  * are 9:16 and landscape ones 16:9, which makes them wider: scrolling slides
@@ -32,7 +33,8 @@ export function Showreel() {
   const barRef = useRef<HTMLSpanElement>(null);
   const countRef = useRef<HTMLSpanElement>(null);
   const [active, setActive] = useState(-1);
-  const [blocked, setBlocked] = useState(false);
+  /** True once a tap, click or key press has let the page play sound. */
+  const unlockedRef = useRef(false);
 
   const stop = () => {
     const v = videoRefs.current[activeRef.current];
@@ -55,24 +57,39 @@ export function Showreel() {
     for (const next of [videoRefs.current[i - 1], videoRefs.current[i + 1]]) {
       if (next) next.preload = 'auto';
     }
-    v.play()
-      .then(() => setBlocked(v.muted))
-      .catch((err: DOMException) => {
-        // Browsers refuse sound until the visitor has clicked or tapped once.
+    v.play().catch((err: DOMException) => {
+        // Browsers refuse sound until the visitor has clicked or tapped once, so play it quietly.
         if (err.name !== 'NotAllowedError' || activeRef.current !== i) return;
-        setBlocked(true);
         v.muted = true;
         v.play().catch(() => {});
       });
   };
 
-  // The first click, tap or key press anywhere unlocks sound.
+  /**
+   * Must run inside a tap, click or key press. iOS permits sound one video element
+   * at a time, so each is started once here to be allowed to play aloud later.
+   */
+  const unlockSound = () => {
+    if (unlockedRef.current) return;
+    unlockedRef.current = true;
+    soundRef.current = true;
+    videoRefs.current.forEach((v, i) => {
+      if (!v) return;
+      v.muted = false;
+      if (i === activeRef.current) {
+        if (v.paused) v.play().catch(() => {});
+        return;
+      }
+      v.play().catch(() => {});
+      v.pause();
+    });
+  };
+
+  // The first tap or key press anywhere unlocks sound. (Scrolling does not count as one.)
   useEffect(() => {
     const unlock = (e: Event) => {
-      if (e.target instanceof Element && e.target.closest('#reel button')) return;
-      const v = videoRefs.current[activeRef.current];
-      if (v) v.muted = !soundRef.current;
-      setBlocked(false);
+      // The cards handle their own taps.
+      if (!(e.target instanceof Element && e.target.closest('#reel button'))) unlockSound();
     };
     window.addEventListener('pointerup', unlock);
     window.addEventListener('keydown', unlock);
@@ -187,13 +204,11 @@ export function Showreel() {
                   onBlur={() => !window.matchMedia(AUTO).matches && activeRef.current === i && stop()}
                   onClick={() => {
                     const v = videoRefs.current[i];
-                    if (!window.matchMedia(AUTO).matches) {
-                      soundRef.current = true;
-                      play(i);
-                    } else if (v && activeRef.current === i && !v.paused) {
+                    const first = !unlockedRef.current;
+                    unlockSound();
+                    if (!first && window.matchMedia(AUTO).matches && v && activeRef.current === i && !v.paused) {
                       soundRef.current = v.muted;
                       v.muted = !soundRef.current;
-                      setBlocked(v.muted);
                     } else {
                       soundRef.current = true;
                       play(i);
@@ -217,11 +232,6 @@ export function Showreel() {
                     preload="metadata"
                     className="absolute inset-0 size-full object-contain"
                   />
-                  {active === i && blocked && (
-                    <span className="absolute inset-x-0 bottom-3 mx-auto w-max rounded-full bg-ink/80 px-3 py-1.5 font-mono text-[0.625rem] tracking-[0.12em] text-white uppercase">
-                      Tap for sound
-                    </span>
-                  )}
                 </button>
                 </div>
                 <p className="mt-4 flex items-center gap-3 font-mono text-label text-white uppercase">
