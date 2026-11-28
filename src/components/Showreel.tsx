@@ -1,0 +1,176 @@
+import {useEffect, useRef, useState} from 'react';
+import type {PointerEvent} from 'react';
+import {reel} from '../content';
+import {clamp, pinProgress, range} from '../lib/math';
+import {onFrame} from '../lib/scroll';
+
+/**
+ * The reel. The section pins and a row of videos slides sideways with the
+ * scroll. A video plays with sound while the pointer is over it (or after a tap
+ * on touch screens), one at a time. Each card shows only its shoot category.
+ *
+ * From `md` up every card has the same height and keeps its own aspect ratio;
+ * on phones every card is the same box and wide footage is letterboxed.
+ */
+
+const SECTION_VH = 640;
+
+export function Showreel() {
+  const rootRef = useRef<HTMLElement>(null);
+  const trackRef = useRef<HTMLOListElement>(null);
+  const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
+  const activeRef = useRef(-1);
+  const barRef = useRef<HTMLSpanElement>(null);
+  const countRef = useRef<HTMLSpanElement>(null);
+  const [active, setActive] = useState(-1);
+  const [blocked, setBlocked] = useState(false);
+
+  const stop = () => {
+    const v = videoRefs.current[activeRef.current];
+    if (v) {
+      v.pause();
+      v.currentTime = 0;
+    }
+    activeRef.current = -1;
+    setActive(-1);
+  };
+
+  const play = (i: number) => {
+    const v = videoRefs.current[i];
+    if (!v) return;
+    if (activeRef.current !== i) stop();
+    activeRef.current = i;
+    setActive(i);
+    v.muted = false;
+    v.play()
+      .then(() => setBlocked(false))
+      .catch((err: DOMException) => {
+        // Browsers refuse sound until the visitor has clicked or tapped once.
+        if (err.name !== 'NotAllowedError' || activeRef.current !== i) return;
+        setBlocked(true);
+        v.muted = true;
+        v.play().catch(() => {});
+      });
+  };
+
+  // The first click, tap or key press anywhere unlocks sound.
+  useEffect(() => {
+    const unlock = () => {
+      const v = videoRefs.current[activeRef.current];
+      if (v) v.muted = false;
+      setBlocked(false);
+    };
+    window.addEventListener('pointerup', unlock);
+    window.addEventListener('keydown', unlock);
+    return () => {
+      window.removeEventListener('pointerup', unlock);
+      window.removeEventListener('keydown', unlock);
+    };
+  }, []);
+
+  // Never leave sound running once the section has scrolled away.
+  useEffect(() => {
+    const io = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) stop();
+    });
+    if (rootRef.current) io.observe(rootRef.current);
+    return () => io.disconnect();
+  }, []);
+
+  useEffect(() => {
+    let lastKey = '';
+    return onFrame(() => {
+      const root = rootRef.current;
+      const track = trackRef.current;
+      if (!root || !track) return;
+      const {p, rect, vh} = pinProgress(root);
+      if (rect.bottom < 0 || rect.top > vh) return;
+      const vw = window.innerWidth;
+      const k = range(p, 0.04, 0.96);
+      const travel = Math.max(0, track.offsetLeft + track.scrollWidth - vw * 0.96);
+      const key = `${k.toFixed(5)}:${travel}`;
+      if (key === lastKey) return;
+      lastKey = key;
+      track.style.transform = `translate3d(${-k * travel}px, 0, 0)`;
+      barRef.current!.style.transform = `scaleX(${k})`;
+      const n = Math.round(clamp(k) * (reel.items.length - 1)) + 1;
+      countRef.current!.textContent = String(n).padStart(2, '0');
+    });
+  }, []);
+
+  const hover = (e: PointerEvent, i: number, entering: boolean) => {
+    if (e.pointerType !== 'mouse') return;
+    if (entering) play(i);
+    else if (activeRef.current === i) stop();
+  };
+
+  return (
+    <section ref={rootRef} id="reel" aria-labelledby="reel-title" className="relative" style={{height: `${SECTION_VH}svh`}}>
+      <div className="sticky top-0 flex h-screen-s flex-col justify-center overflow-hidden pt-16 md:flex-row md:items-center md:pt-0">
+        <div className="relative z-10 shrink-0 px-4 sm:px-6 md:w-[28vw] md:pl-[5vw] md:pr-8">
+          <p className="font-mono text-label text-rec uppercase">{reel.eyebrow}</p>
+          <h2 id="reel-title" className="mt-4 font-display text-[clamp(1.75rem,3vw,3rem)] leading-[1.05] font-bold tracking-tight text-white">
+            {reel.heading}
+          </h2>
+          <div className="mt-8 flex items-center gap-4 font-mono text-label text-bone/60 uppercase max-md:hidden" aria-hidden="true">
+            <span>
+              <span ref={countRef} className="text-white">
+                01
+              </span>{' '}
+              / {String(reel.items.length).padStart(2, '0')}
+            </span>
+            <span className="relative h-px w-32 bg-white/15">
+              <span ref={barRef} className="absolute inset-0 origin-left bg-rec" style={{transform: 'scaleX(0)'}} />
+            </span>
+          </div>
+        </div>
+
+        {/* The window the cards slide through; they fade out at its left edge. */}
+        <div className="mt-8 w-full overflow-hidden md:mt-0 md:min-w-0 md:flex-1 md:[mask-image:linear-gradient(to_right,transparent,black_2.5rem)]">
+          <ol ref={trackRef} className="flex w-max items-start gap-5 pl-4 will-change-transform sm:pl-6 md:gap-6 md:pl-10">
+            {reel.items.map((item, i) => (
+              <li key={item.video} className={`shrink-0 transition-opacity duration-500 ${active !== -1 && active !== i ? 'opacity-35' : 'opacity-100'}`}>
+                <button
+                  type="button"
+                  aria-label={`Play ${item.category}`}
+                  onPointerEnter={(e) => hover(e, i, true)}
+                  onPointerLeave={(e) => hover(e, i, false)}
+                  onFocus={(e) => e.currentTarget.matches(':focus-visible') && play(i)}
+                  onBlur={() => activeRef.current === i && stop()}
+                  onClick={(e) => {
+                    const touch = (e.nativeEvent as globalThis.PointerEvent).pointerType === 'touch';
+                    if (touch && activeRef.current === i) stop();
+                    else play(i);
+                  }}
+                  className={`relative block ring-1 transition-[box-shadow] duration-500 ${active === i ? 'shadow-[0_0_60px_-12px_rgb(240_180_41/0.55)] ring-gold/70' : 'ring-white/10'} aspect-[9/16] w-[min(68vw,34svh)] cursor-pointer overflow-hidden rounded-[8px] bg-black md:h-[min(62svh,36vw)] md:w-auto ${item.wide ? 'md:aspect-video' : ''}`}
+                >
+                  <video
+                    ref={(el) => {
+                      videoRefs.current[i] = el;
+                    }}
+                    src={item.video}
+                    poster={item.poster}
+                    loop
+                    playsInline
+                    disablePictureInPicture
+                    preload="metadata"
+                    className="absolute inset-0 size-full object-contain"
+                  />
+                  {active === i && blocked && (
+                    <span className="absolute inset-x-0 bottom-3 mx-auto w-max rounded-full bg-ink/80 px-3 py-1.5 font-mono text-[0.625rem] tracking-[0.12em] text-white uppercase">
+                      Click for sound
+                    </span>
+                  )}
+                </button>
+                <p className="mt-4 flex items-center gap-3 font-mono text-label text-white uppercase">
+                  <span aria-hidden="true" className={`h-px bg-gold transition-all duration-500 ${active === i ? 'w-10' : 'w-4'}`} />
+                  {item.category}
+                </p>
+              </li>
+            ))}
+          </ol>
+        </div>
+      </div>
+    </section>
+  );
+}

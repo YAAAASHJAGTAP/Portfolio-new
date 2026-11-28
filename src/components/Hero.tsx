@@ -1,0 +1,398 @@
+import {useEffect, useRef} from 'react';
+import {hero} from '../content';
+import {clamp, easeOutCubic, lerp, pinProgress, range, smoothstep} from '../lib/math';
+import {onFrame} from '../lib/scroll';
+
+/**
+ * Hero. One continuous shot, built from layers instead of swapped pictures.
+ *
+ *   studio at sunset → the overlay camera pops out of the studio camera →
+ *   it glides to centre, facing right → it turns from facing right to
+ *   facing left while its beam sweeps right to left across one
+ *   merged landscape (mountain · city · park) → it ends facing left.
+ *
+ * Layers, bottom to top, in one 1764×891 stage scaled to cover the screen:
+ *
+ *   bg       dark hazy background with bokeh (camera removed)
+ *   studio   the opening scene; it pushes in towards its camera
+ *   dim      darkens the studio as the overlay camera arrives
+ *   scenes   ONE merged backdrop, drawn on a canvas, visible only inside the beam
+ *   camera   the camera facing right and facing left, both registered on the lens
+ *   glow     the beam's light, drawn above the camera so it leaves the lens itself
+ *   bloom    a soft flash on the lens
+ *
+ * The lens is the one fixed point: every camera cut-out is placed with its lens on
+ * the same anchor, and the beam is drawn from that anchor, so the beam always
+ * begins at the lens.
+ *
+ *   0.00 – 0.26  intro: the studio pushes in, the camera pops out (opaque, under a flash)
+ *   0.26 – 0.88  the sweep: beam angle 0° → −180° in one eased pass
+ *   0.88 – 1.00  hold on the camera facing left
+ *
+ * Progress is damped a little so the motion stays smooth whatever the scroll
+ * input does, and snaps when the page jumps (a nav click), so nothing replays.
+ * Everything is written straight to the DOM from the shared scroll loop.
+ */
+
+const STAGE_VH = 600;
+const FPS = 24;
+const IMG = {w: 1764, h: 891};
+/** The beam canvases draw at two thirds of stage size; the beam is soft, so it costs nothing. */
+const CS = 2 / 3;
+
+/** The camera facing right and facing left, each with the lens point it is anchored on. */
+const SPRITES = [
+  {src: '/hero/cam-p1.webp', w: 801, h: 545, lx: 577, ly: 285},
+  {src: '/hero/cam-p5.webp', w: 801, h: 545, lx: 224, ly: 285},
+] as const;
+/** Beam angles over which the camera rolls about its own lens axis, passing the top of the arc. */
+const ROLL_FROM = 62;
+const ROLL_TO = 118;
+/** How thin the roll gets at the very top, where the two pictures change places. */
+const ROLL_MIN = 0.34;
+
+/** The studio camera's lens in the studio image, and where the hero camera rests. */
+const STUDIO_LENS = {x: 350, y: 320};
+const REST = {x: 1065, y: 620};
+/** Beam angle (screen degrees: 0 = right, −90 = up, −180 = left) at each headline spot. */
+const PHI = [0, -27, -90, -139, -180];
+
+/** Headline spot at each of those angles: centre as a fraction of the screen, plus scale. */
+const KF = [
+  {x: 0.503, y: 0.254, s: 1},
+  {x: 0.27, y: 0.27, s: 0.72},
+  {x: 0.19, y: 0.4, s: 0.55},
+  {x: 0.769, y: 0.388, s: 0.61},
+  {x: 0.503, y: 0.254, s: 1},
+];
+/** On a phone the headline stays centred near the top. */
+const KF_NARROW = [
+  {x: 0.5, y: 0.26, s: 1},
+  {x: 0.5, y: 0.23, s: 0.85},
+  {x: 0.5, y: 0.23, s: 0.85},
+  {x: 0.5, y: 0.23, s: 0.85},
+  {x: 0.5, y: 0.26, s: 1},
+];
+
+const pad = (n: number) => String(Math.floor(n)).padStart(2, '0');
+const LETTERS = Array.from(hero.title);
+const DEG = Math.PI / 180;
+
+/**
+ * Draws a soft wedge of light from (ax, ay) aimed at `theta`. With an image, the wedge
+ * reveals that image; without, it is the beam's gold light.
+ */
+function drawWedge(ctx: CanvasRenderingContext2D, ax: number, ay: number, theta: number, half: number, soft: number, source: CanvasImageSource | null) {
+  ctx.setTransform(CS, 0, 0, CS, 0, 0);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.clearRect(0, 0, IMG.w, IMG.h);
+  if (source) {
+    ctx.drawImage(source, 0, 0, IMG.w, IMG.h);
+  } else {
+    const g = ctx.createRadialGradient(ax, ay, 0, ax, ay, 1300);
+    g.addColorStop(0, 'rgba(255,205,120,0.9)');
+    g.addColorStop(0.2, 'rgba(255,165,60,0.45)');
+    g.addColorStop(0.45, 'rgba(255,140,40,0.18)');
+    g.addColorStop(1, 'rgba(255,140,40,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, IMG.w, IMG.h);
+  }
+  ctx.globalCompositeOperation = 'destination-in';
+  if (typeof ctx.createConicGradient === 'function') {
+    const c = ctx.createConicGradient((theta - half - soft) * DEG, ax, ay);
+    c.addColorStop(0, 'rgba(0,0,0,0)');
+    c.addColorStop(soft / 360, '#000');
+    c.addColorStop((soft + 2 * half) / 360, '#000');
+    c.addColorStop((2 * soft + 2 * half) / 360, 'rgba(0,0,0,0)');
+    c.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = c;
+    ctx.fillRect(0, 0, IMG.w, IMG.h);
+  } else {
+    // Older browsers: a hard-edged wedge.
+    const R = 4000;
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(ax + R * Math.cos((theta - half) * DEG), ay + R * Math.sin((theta - half) * DEG));
+    ctx.lineTo(ax + R * Math.cos((theta + half) * DEG), ay + R * Math.sin((theta + half) * DEG));
+    ctx.closePath();
+    ctx.fillStyle = '#000';
+    ctx.fill();
+  }
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+export function Hero() {
+  const rootRef = useRef<HTMLElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
+  const studioRef = useRef<HTMLDivElement>(null);
+  const dimRef = useRef<HTMLDivElement>(null);
+  const scenesRef = useRef<HTMLCanvasElement>(null);
+  const glowRef = useRef<HTMLCanvasElement>(null);
+  const spriteRefs = useRef<HTMLImageElement[]>([]);
+  const bloomRef = useRef<HTMLDivElement>(null);
+  const veilRef = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLDivElement>(null);
+  const leadRef = useRef<HTMLParagraphElement>(null);
+  const letterRefs = useRef<HTMLSpanElement[]>([]);
+  const hudRef = useRef<HTMLDivElement>(null);
+  const tcRef = useRef<HTMLParagraphElement>(null);
+  const isoRef = useRef<HTMLSpanElement>(null);
+  const shutRef = useRef<HTMLSpanElement>(null);
+  const fRef = useRef<HTMLSpanElement>(null);
+
+  useEffect(() => {
+    const root = rootRef.current!;
+    // Decode every picture up front so nothing hitches the first time it appears.
+    root.querySelectorAll('img').forEach((img) => {
+      img.decode().catch(() => {});
+    });
+    const backdrop = new Image();
+    backdrop.decoding = 'async';
+    let backdropReady = false;
+    let dirty = true;
+    backdrop.onload = () => {
+      backdropReady = true;
+      dirty = true;
+    };
+    backdrop.src = '/hero/scenes.jpg';
+    const scenesCtx = scenesRef.current!.getContext('2d')!;
+    const glowCtx = glowRef.current!.getContext('2d')!;
+
+    let ps = -1; // damped progress
+    let lastDrawn = -2;
+    let lastW = 0;
+    let lastT = 0;
+
+    const off = onFrame((time) => {
+      const {p: target, rect, vh} = pinProgress(root);
+      if (rect.bottom < 0) return;
+      const dt = lastT ? Math.min(0.05, (time - lastT) / 1000) : 1 / 60;
+      lastT = time;
+      // Smooth the progress a little; snap if the page jumped (nav click, anchor).
+      if (ps < 0 || Math.abs(target - ps) > 0.1) ps = target;
+      else {
+        ps += (target - ps) * (1 - Math.exp(-dt * 9));
+        if (Math.abs(target - ps) < 0.00003) ps = target;
+      }
+      const p = ps;
+      const W = window.innerWidth;
+      if (Math.abs(p - lastDrawn) < 0.00002 && W === lastW && !dirty) return;
+      lastDrawn = p;
+      lastW = W;
+      dirty = false;
+
+      // ---- Timeline -------------------------------------------------------
+      // Intro: the studio pushes in towards its camera and tilts up a touch; the overlay
+      // camera pops out of it (opaque, under a flash), turns to face us and glides to centre.
+      const zoom = 1 + 0.73 * easeOutCubic(range(p, 0, 0.14));
+      const tilt = -5 * easeOutCubic(range(p, 0, 0.1));
+      const studioOpacity = 1 - smoothstep(range(p, 0.1, 0.2));
+      const dim = 0.6 * smoothstep(range(p, 0.03, 0.1)) * (1 - smoothstep(range(p, 0.1, 0.2)));
+      const camOpacity = smoothstep(range(p, 0.097, 0.103));
+      const intro = p < 0.26;
+      const camScale = intro ? Math.min(1, 0.578 * zoom) : 1;
+      const glide = smoothstep(range(p, 0.1, 0.26));
+      const settle = smoothstep(range(p, 0.1, 0.22));
+      const introRot = tilt * (1 - settle);
+      const introSquash = lerp(0.86, 1, settle);
+
+      // The sweep: one eased pass for the beam's angle.
+      const q = range(p, 0.26, 0.88);
+      const qe = 0.5 * q + 0.5 * smoothstep(q);
+      const theta = -180 * qe;
+      const s = -theta / 180;
+      // The lens travels right to left along a shallow arc; the beam leaves from it.
+      const ax = intro ? lerp(STUDIO_LENS.x, REST.x, glide) : 882 + 183 * Math.cos(Math.PI * s);
+      const ay = intro ? lerp(STUDIO_LENS.y, REST.y, glide) : 620 - 150 * Math.sin(Math.PI * s);
+      const beam = range(q, 0, 0.07) * (1 - range(q, 0.93, 1));
+
+      // ---- Stage: scaled to cover the screen (on a phone it follows the lens) ----
+      const fit = Math.max(W / IMG.w, vh / IMG.h);
+      const ox = W < 900 ? clamp(W / 2 - ax * fit, W - IMG.w * fit, 0) : (W - IMG.w * fit) / 2;
+      const oy = (vh - IMG.h * fit) / 2;
+      stageRef.current!.style.transform = `translate3d(${ox}px, ${oy}px, 0) scale(${fit})`;
+
+      // ---- Layers ---------------------------------------------------------
+      const studio = studioRef.current!;
+      studio.style.opacity = String(studioOpacity);
+      studio.style.transform = `rotate(${tilt}deg) scale(${zoom})`;
+      dimRef.current!.style.opacity = String(dim);
+
+      // The beam: the merged backdrop and the gold light, both drawn from the lens.
+      scenesRef.current!.style.opacity = String(beam);
+      glowRef.current!.style.opacity = String(beam * 0.75);
+      if (beam > 0 && backdropReady) {
+        drawWedge(scenesCtx, ax, ay, theta, 26, 10, backdrop);
+        drawWedge(glowCtx, ax, ay, theta, 15, 9, null);
+      }
+
+      // The original camera photo, turned about its lens so it always points straight along
+      // the beam. At the top of the arc it rolls over about its own lens axis. Only one
+      // picture is ever on screen: no blending and no blur.
+      const d = -theta;
+      const roll = range(d, ROLL_FROM, ROLL_TO);
+      const thin = Math.max(ROLL_MIN, Math.abs(Math.cos(Math.PI * roll)));
+      SPRITES.forEach((sp, k) => {
+        const el = spriteRefs.current[k];
+        const shown = k === 0 ? d <= 90 : d > 90;
+        el.style.opacity = shown ? String(k === 0 ? camOpacity : 1) : '0';
+        if (!shown) return;
+        const rot = k === 0 ? theta + introRot : theta + 180;
+        const sc = k === 0 ? camScale : 1;
+        const sx = k === 0 ? introSquash : 1;
+        el.style.transform = `translate3d(${ax - sp.lx}px, ${ay - sp.ly}px, 0) rotate(${rot}deg) scale(${sx * sc}, ${sc * thin})`;
+      });
+
+      // The light at the lens: a flash at the pop-in, then the source of the beam.
+      const pop = intro ? Math.sin(Math.PI * range(p, 0.06, 0.14)) : 0;
+      const bloom = clamp(0.4 * beam + 0.95 * pop);
+      bloomRef.current!.style.opacity = String(bloom);
+      bloomRef.current!.style.transform = `translate3d(${ax - 350}px, ${ay - 350}px, 0) scale(${intro ? 1 + 1.6 * pop : 0.45})`;
+
+      // ---- Prompt, headline, HUD -------------------------------------------
+      const cue = range(p, 0, 0.06);
+      veilRef.current!.style.opacity = String(1 - cue);
+      veilRef.current!.style.transform = `translate3d(0, ${-cue * 6}vh, 0)`;
+
+      const kf = W < 768 ? KF_NARROW : KF;
+      let f = 4;
+      for (let i = 0; i < 4; i++) {
+        if (theta >= PHI[i + 1]) {
+          f = i + (PHI[i] - theta) / (PHI[i] - PHI[i + 1]);
+          break;
+        }
+      }
+      const i0 = Math.min(kf.length - 2, Math.floor(f));
+      const fr = clamp(f - i0);
+      const k = {x: lerp(kf[i0].x, kf[i0 + 1].x, fr), y: lerp(kf[i0].y, kf[i0 + 1].y, fr), s: lerp(kf[i0].s, kf[i0 + 1].s, fr)};
+      titleRef.current!.style.transform = `translate3d(${k.x * W}px, ${k.y * vh}px, 0) translate(-50%, -50%) scale(${k.s})`;
+
+      const lead = easeOutCubic(range(p, 0.16, 0.24));
+      leadRef.current!.style.opacity = String(lead);
+      leadRef.current!.style.filter = lead < 0.99 ? `blur(${(1 - lead) * 8}px)` : '';
+      const tRaw = range(p, 0.18, 0.28);
+      LETTERS.forEach((_, i) => {
+        const li = easeOutCubic(clamp((tRaw * (LETTERS.length + 4) - i) / 4));
+        const el = letterRefs.current[i];
+        el.style.opacity = String(li);
+        el.style.transform = `translate3d(0, ${(1 - li) * 0.6}em, 0)`;
+        el.style.filter = li < 0.99 ? `blur(${(1 - li) * 8}px)` : '';
+      });
+
+      hudRef.current!.style.opacity = String(range(p, 0.26, 0.33) * (1 - range(p, 0.8, 0.88)));
+      const frames = p * 90 * FPS;
+      tcRef.current!.textContent = `${pad(frames / (3600 * FPS))}:${pad((frames / (60 * FPS)) % 60)}:${pad((frames / FPS) % 60)}:${pad(frames % FPS)}`;
+      isoRef.current!.textContent = String(Math.round(lerp(100, 1600, p) / 50) * 50);
+      shutRef.current!.textContent = `1/${Math.round(lerp(48, 500, p))}`;
+      fRef.current!.textContent = `f/${lerp(1.8, 8, p).toFixed(1)}`;
+    });
+    return off;
+  }, []);
+
+  const layer = 'absolute top-0 left-0 block max-w-none will-change-transform';
+
+  return (
+    <section id="top" ref={rootRef} aria-label="Intro" className="relative" style={{height: `${STAGE_VH}svh`}}>
+      <div className="sticky top-0 h-screen-s overflow-hidden bg-ink">
+        {/* The stage: every layer shares one 1764×891 coordinate space, scaled to cover the screen. */}
+        <div ref={stageRef} aria-hidden="true" className="absolute top-0 left-0 origin-top-left isolate will-change-transform" style={{width: IMG.w, height: IMG.h}}>
+          <img src="/hero/bg.jpg" alt="" width={IMG.w} height={IMG.h} decoding="async" className={layer} />
+
+          {/* The opening scene: a film studio at sunset. */}
+          <div ref={studioRef} className={layer} style={{width: IMG.w, height: IMG.h, transformOrigin: `${STUDIO_LENS.x}px ${STUDIO_LENS.y}px`}}>
+            <img src="/hero/studio.jpg" alt="" width={IMG.w} height={IMG.h} decoding="async" fetchPriority="high" className="block max-w-none" />
+          </div>
+          <div ref={dimRef} className={`${layer} bg-black`} style={{width: IMG.w, height: IMG.h, opacity: 0}} />
+
+          {/* One merged backdrop, drawn through the beam's wedge. */}
+          <canvas ref={scenesRef} width={Math.round(IMG.w * CS)} height={Math.round(IMG.h * CS)} className={`${layer} mix-blend-screen`} style={{width: IMG.w, height: IMG.h, opacity: 0}} />
+
+          {/* The camera: both pictures registered on the lens. */}
+          {SPRITES.map((sp, i) => (
+            <img
+              key={sp.src}
+              ref={(el) => {
+                if (el) spriteRefs.current[i] = el;
+              }}
+              src={sp.src}
+              alt=""
+              width={sp.w}
+              height={sp.h}
+              decoding="async"
+              fetchPriority={i === 0 ? 'high' : 'auto'}
+              className={layer}
+              style={{opacity: 0, transformOrigin: `${sp.lx}px ${sp.ly}px`}}
+            />
+          ))}
+
+          {/* The beam's light, above the camera, so it leaves the lens itself. */}
+          <canvas ref={glowRef} width={Math.round(IMG.w * CS)} height={Math.round(IMG.h * CS)} className={`${layer} mix-blend-screen`} style={{width: IMG.w, height: IMG.h, opacity: 0}} />
+
+          <div ref={bloomRef} className={`${layer} mix-blend-screen`} style={{width: 700, height: 700, opacity: 0, background: 'radial-gradient(closest-side, rgba(255,210,125,1), rgba(255,150,50,0.3) 50%, transparent)'}} />
+        </div>
+
+        {/* The headline: a serif lead line over a heavy sans title. It glides between spots. */}
+        <div ref={titleRef} className="pointer-events-none absolute top-0 left-0 w-max text-center will-change-transform">
+          <p ref={leadRef} aria-hidden="true" className="bg-gradient-to-r from-[#f2d9b8] via-white to-white/40 bg-clip-text font-serif text-[clamp(2rem,5.6vw,6.5rem)] leading-[1.05] whitespace-nowrap text-transparent" style={{opacity: 0}}>
+            {hero.lead}
+          </p>
+          <h1 aria-label={`${hero.lead} ${hero.title}`} className="-mt-[0.1em] font-display text-[clamp(2.75rem,9.4vw,10.5rem)] leading-[0.95] font-extrabold tracking-[-0.025em] whitespace-nowrap text-white [text-shadow:0_0_60px_rgb(255_200_140/0.25)]">
+            {LETTERS.map((ch, i) => (
+              <span
+                key={i}
+                aria-hidden="true"
+                ref={(el) => {
+                  if (el) letterRefs.current[i] = el;
+                }}
+                className="inline-block will-change-transform"
+                style={{opacity: 0}}
+              >
+                {ch === ' ' ? '\u00A0' : ch}
+              </span>
+            ))}
+          </h1>
+        </div>
+
+        {/* Soft vignette. */}
+        <div aria-hidden="true" className="pointer-events-none absolute inset-0" style={{background: 'radial-gradient(130% 100% at 50% 55%, transparent 55%, rgba(5,5,6,0.65))'}} />
+
+        {/* The scroll prompt, over the studio. */}
+        <div ref={veilRef} aria-hidden="true" className="pointer-events-none absolute inset-0">
+          <div className="absolute top-1/2 left-1/2 h-[42vh] w-[min(70vw,46rem)] -translate-x-1/2 -translate-y-1/2" style={{background: 'radial-gradient(closest-side, rgba(5,5,6,0.6), transparent)'}} />
+          <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-center">
+            <p className="font-mono text-label text-bone/80 uppercase">{hero.kicker}</p>
+            <p className="mt-3 font-display text-[1rem] font-semibold tracking-[0.3em] text-white/90 uppercase" style={{marginRight: '-0.3em'}}>
+              Scroll to roll
+            </p>
+            <span aria-hidden="true" className="mt-6 inline-block animate-bounce text-bone/70 motion-reduce:animate-none">
+              ↓
+            </span>
+          </div>
+        </div>
+
+        {/* Camera HUD. */}
+        <div ref={hudRef} aria-hidden="true" className="pointer-events-none absolute inset-4 font-mono text-[0.625rem] tracking-[0.12em] text-bone/80 uppercase sm:inset-6 md:text-label" style={{opacity: 0}}>
+          <div className="brackets absolute inset-0 text-bone/40" />
+          <div className="absolute top-16 left-3 space-y-1 md:top-20 md:left-4">
+            <p className="flex items-center gap-2">
+              <span className="size-2 animate-pulse rounded-full bg-rec motion-reduce:animate-none" /> REC
+            </p>
+            <p ref={tcRef} className="tabular-nums">00:00:00:00</p>
+          </div>
+          <div className="absolute top-16 right-3 space-y-1 text-right md:top-20 md:right-4">
+            <p>
+              ISO <span ref={isoRef} className="text-gold">100</span>
+            </p>
+            <p>
+              <span ref={shutRef} className="text-gold">1/48</span> · <span ref={fRef} className="text-gold">f/1.8</span>
+            </p>
+          </div>
+          <div className="absolute bottom-3 left-3 md:bottom-4 md:left-4">{hero.base}</div>
+          <div className="absolute right-3 bottom-3 flex items-center gap-2 max-sm:hidden md:right-4 md:bottom-4">
+            Scroll <span className="inline-block animate-bounce motion-reduce:animate-none">↓</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
