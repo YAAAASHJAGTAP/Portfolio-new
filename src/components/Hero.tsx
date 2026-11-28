@@ -29,6 +29,11 @@ import {onFrame} from '../lib/scroll';
  *   0.26 – 0.88  the sweep: beam angle 0° → −180° in one eased pass
  *   0.88 – 1.00  hold on the camera facing left
  *
+ * On an upright phone the 1764×891 stage would be cropped hard, so every layer is
+ * laid out in screen pixels instead: the camera is sized to the screen's width,
+ * the lens travels a short arc low down, and the scenery pans across the space
+ * above it inside a wider beam.
+ *
  * Progress is damped a little so the motion stays smooth whatever the scroll
  * input does, and snaps when the page jumps (a nav click), so nothing replays.
  * Everything is written straight to the DOM from the shared scroll loop.
@@ -78,24 +83,27 @@ const pad = (n: number) => String(Math.floor(n)).padStart(2, '0');
 const LETTERS = Array.from(hero.title);
 const DEG = Math.PI / 180;
 
+/** The drawing surface: size in layout units, and the canvas pixels per unit. */
+type View = {w: number; h: number; k: number};
+
 /**
  * Draws a soft wedge of light from (ax, ay) aimed at `theta`. With an image, the wedge
- * reveals that image; without, it is the beam's gold light.
+ * reveals that image (placed at `dest`); without, it is the beam's gold light.
  */
-function drawWedge(ctx: CanvasRenderingContext2D, ax: number, ay: number, theta: number, half: number, soft: number, source: CanvasImageSource | null) {
-  ctx.setTransform(CS, 0, 0, CS, 0, 0);
+function drawWedge(ctx: CanvasRenderingContext2D, view: View, ax: number, ay: number, theta: number, half: number, soft: number, source: CanvasImageSource | null, dest?: [number, number, number, number]) {
+  ctx.setTransform(view.k, 0, 0, view.k, 0, 0);
   ctx.globalCompositeOperation = 'source-over';
-  ctx.clearRect(0, 0, IMG.w, IMG.h);
+  ctx.clearRect(0, 0, view.w, view.h);
   if (source) {
-    ctx.drawImage(source, 0, 0, IMG.w, IMG.h);
+    ctx.drawImage(source, ...(dest ?? [0, 0, view.w, view.h]));
   } else {
-    const g = ctx.createRadialGradient(ax, ay, 0, ax, ay, 1300);
+    const g = ctx.createRadialGradient(ax, ay, 0, ax, ay, Math.max(view.h * 1.4, view.w * 0.75));
     g.addColorStop(0, 'rgba(255,205,120,0.9)');
     g.addColorStop(0.2, 'rgba(255,165,60,0.45)');
     g.addColorStop(0.45, 'rgba(255,140,40,0.18)');
     g.addColorStop(1, 'rgba(255,140,40,0)');
     ctx.fillStyle = g;
-    ctx.fillRect(0, 0, IMG.w, IMG.h);
+    ctx.fillRect(0, 0, view.w, view.h);
   }
   ctx.globalCompositeOperation = 'destination-in';
   if (typeof ctx.createConicGradient === 'function') {
@@ -106,7 +114,7 @@ function drawWedge(ctx: CanvasRenderingContext2D, ax: number, ay: number, theta:
     c.addColorStop((2 * soft + 2 * half) / 360, 'rgba(0,0,0,0)');
     c.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = c;
-    ctx.fillRect(0, 0, IMG.w, IMG.h);
+    ctx.fillRect(0, 0, view.w, view.h);
   } else {
     // Older browsers: a hard-edged wedge.
     const R = 4000;
@@ -124,6 +132,7 @@ function drawWedge(ctx: CanvasRenderingContext2D, ax: number, ay: number, theta:
 export function Hero() {
   const rootRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const bgRef = useRef<HTMLImageElement>(null);
   const studioRef = useRef<HTMLDivElement>(null);
   const dimRef = useRef<HTMLDivElement>(null);
   const scenesRef = useRef<HTMLCanvasElement>(null);
@@ -161,6 +170,7 @@ export function Hero() {
     let ps = -1; // damped progress
     let lastDrawn = -2;
     let lastW = 0;
+    let lastH = 0;
     let lastT = 0;
 
     const off = onFrame((time) => {
@@ -176,9 +186,10 @@ export function Hero() {
       }
       const p = ps;
       const W = window.innerWidth;
-      if (Math.abs(p - lastDrawn) < 0.00002 && W === lastW && !dirty) return;
+      if (Math.abs(p - lastDrawn) < 0.00002 && W === lastW && vh === lastH && !dirty) return;
       lastDrawn = p;
       lastW = W;
+      lastH = vh;
       dirty = false;
 
       // ---- Timeline -------------------------------------------------------
@@ -190,7 +201,6 @@ export function Hero() {
       const dim = 0.6 * smoothstep(range(p, 0.03, 0.1)) * (1 - smoothstep(range(p, 0.1, 0.2)));
       const camOpacity = smoothstep(range(p, 0.097, 0.103));
       const intro = p < 0.26;
-      const camScale = intro ? Math.min(1, 0.578 * zoom) : 1;
       const glide = smoothstep(range(p, 0.1, 0.26));
       const settle = smoothstep(range(p, 0.1, 0.22));
       const introRot = tilt * (1 - settle);
@@ -201,29 +211,78 @@ export function Hero() {
       const qe = 0.5 * q + 0.5 * smoothstep(q);
       const theta = -180 * qe;
       const s = -theta / 180;
+      // Upright phone: layers are in screen pixels. Otherwise: the scaled stage.
+      const portrait = W < 900 && vh > W;
+      const fit = Math.max(W / IMG.w, vh / IMG.h);
+      // How big the camera cut-outs are, in the units the layers use.
+      const camFit = portrait ? Math.min((W * 0.62) / 577, (vh * 0.3) / 545) : 1;
+      const camScale = portrait ? camFit * lerp(1.15, 1, glide) : intro ? Math.min(1, 0.578 * zoom) : 1;
       // The lens travels right to left along a shallow arc; the beam leaves from it.
-      const ax = intro ? lerp(STUDIO_LENS.x, REST.x, glide) : 882 + 183 * Math.cos(Math.PI * s);
-      const ay = intro ? lerp(STUDIO_LENS.y, REST.y, glide) : 620 - 150 * Math.sin(Math.PI * s);
+      const restX = (t: number) => (portrait ? W * (0.5 + 0.18 * Math.cos(Math.PI * t)) : 882 + 183 * Math.cos(Math.PI * t));
+      const restY = (t: number) => (portrait ? vh * (0.68 - 0.08 * Math.sin(Math.PI * t)) : 620 - 150 * Math.sin(Math.PI * t));
+      // Where the studio camera's lens is on a phone screen.
+      const studioX = clamp(W / 2 - STUDIO_LENS.x * fit, W - IMG.w * fit, 0) + STUDIO_LENS.x * fit;
+      const studioY = (vh - IMG.h * fit) / 2 + STUDIO_LENS.y * fit;
+      const ax = intro ? lerp(portrait ? studioX : STUDIO_LENS.x, portrait ? restX(0) : REST.x, glide) : restX(s);
+      const ay = intro ? lerp(portrait ? studioY : STUDIO_LENS.y, portrait ? restY(0) : REST.y, glide) : restY(s);
       const beam = range(q, 0, 0.07) * (1 - range(q, 0.93, 1));
 
-      // ---- Stage: scaled to cover the screen (on a phone it follows the lens) ----
-      const fit = Math.max(W / IMG.w, vh / IMG.h);
-      const ox = W < 900 ? clamp(W / 2 - ax * fit, W - IMG.w * fit, 0) : (W - IMG.w * fit) / 2;
-      const oy = (vh - IMG.h * fit) / 2;
-      stageRef.current!.style.transform = `translate3d(${ox}px, ${oy}px, 0) scale(${fit})`;
+      // ---- Stage: scaled to cover the screen, or laid out 1:1 on a phone ------
+      const view: View = portrait ? {w: W, h: vh, k: 1} : {w: IMG.w, h: IMG.h, k: CS};
+      const ox = portrait ? 0 : W < 900 ? clamp(W / 2 - ax * fit, W - IMG.w * fit, 0) : (W - IMG.w * fit) / 2;
+      const oy = portrait ? 0 : (vh - IMG.h * fit) / 2;
+      stageRef.current!.style.transform = portrait ? 'none' : `translate3d(${ox}px, ${oy}px, 0) scale(${fit})`;
+      for (const el of [stageRef.current!, bgRef.current!, dimRef.current!, scenesRef.current!, glowRef.current!]) {
+        el.style.width = `${view.w}px`;
+        el.style.height = `${view.h}px`;
+      }
+      bgRef.current!.style.objectFit = 'cover';
+      for (const canvas of [scenesRef.current!, glowRef.current!]) {
+        const cw = Math.round(view.w * view.k);
+        const ch = Math.round(view.h * view.k);
+        if (canvas.width !== cw || canvas.height !== ch) {
+          canvas.width = cw;
+          canvas.height = ch;
+        }
+      }
 
       // ---- Layers ---------------------------------------------------------
       const studio = studioRef.current!;
       studio.style.opacity = String(studioOpacity);
-      studio.style.transform = `rotate(${tilt}deg) scale(${zoom})`;
+      studio.style.transformOrigin = portrait ? '0 0' : `${STUDIO_LENS.x}px ${STUDIO_LENS.y}px`;
+      studio.style.transform = portrait
+        ? `translate(${studioX}px, ${studioY}px) rotate(${tilt}deg) scale(${zoom * fit}) translate(${-STUDIO_LENS.x}px, ${-STUDIO_LENS.y}px)`
+        : `rotate(${tilt}deg) scale(${zoom})`;
       dimRef.current!.style.opacity = String(dim);
 
       // The beam: the merged backdrop and the gold light, both drawn from the lens.
       scenesRef.current!.style.opacity = String(beam);
-      glowRef.current!.style.opacity = String(beam * 0.75);
+      glowRef.current!.style.opacity = String(beam * (portrait ? 0.42 : 0.75));
+      // Solid on a phone, so the scenery keeps its colour; blended into the haze elsewhere.
+      scenesRef.current!.style.mixBlendMode = portrait ? 'normal' : 'screen';
+      titleRef.current!.style.filter = portrait ? 'drop-shadow(0 2px 10px rgb(0 0 0 / 0.95))' : '';
       if (beam > 0 && backdropReady) {
-        drawWedge(scenesCtx, ax, ay, theta, 26, 10, backdrop);
-        drawWedge(glowCtx, ax, ay, theta, 15, 9, null);
+        if (portrait) {
+          // The panorama fills the height above the lens and pans with the beam,
+          // from the park (right), through the city, to the mountain (left).
+          const height = ay + 12;
+          const width = (height * IMG.w) / IMG.h;
+          // The reveal stays aimed upwards, so the whole picture shows even when the beam is low.
+          const aim = clamp(theta, -122, -58);
+          drawWedge(scenesCtx, view, ax, ay, aim, 66, 24, backdrop, [(W - width) * (1 - s), 0, width, height]);
+          // Fade the bottom edge into the haze behind the camera.
+          const fade = scenesCtx.createLinearGradient(0, height * 0.55, 0, height);
+          fade.addColorStop(0, '#000');
+          fade.addColorStop(1, 'rgba(0,0,0,0)');
+          scenesCtx.globalCompositeOperation = 'destination-in';
+          scenesCtx.fillStyle = fade;
+          scenesCtx.fillRect(0, 0, view.w, view.h);
+          scenesCtx.globalCompositeOperation = 'source-over';
+          drawWedge(glowCtx, view, ax, ay, theta, 18, 18, null);
+        } else {
+          drawWedge(scenesCtx, view, ax, ay, theta, 26, 10, backdrop);
+          drawWedge(glowCtx, view, ax, ay, theta, 15, 9, null);
+        }
       }
 
       // The original camera photo, turned about its lens so it always points straight along
@@ -238,7 +297,7 @@ export function Hero() {
         el.style.opacity = shown ? String(k === 0 ? camOpacity : 1) : '0';
         if (!shown) return;
         const rot = k === 0 ? theta + introRot : theta + 180;
-        const sc = k === 0 ? camScale : 1;
+        const sc = k === 0 ? camScale : camFit;
         const sx = k === 0 ? introSquash : 1;
         el.style.transform = `translate3d(${ax - sp.lx}px, ${ay - sp.ly}px, 0) rotate(${rot}deg) scale(${sx * sc}, ${sc * thin})`;
       });
@@ -247,7 +306,7 @@ export function Hero() {
       const pop = intro ? Math.sin(Math.PI * range(p, 0.06, 0.14)) : 0;
       const bloom = clamp(0.4 * beam + 0.95 * pop);
       bloomRef.current!.style.opacity = String(bloom);
-      bloomRef.current!.style.transform = `translate3d(${ax - 350}px, ${ay - 350}px, 0) scale(${intro ? 1 + 1.6 * pop : 0.45})`;
+      bloomRef.current!.style.transform = `translate3d(${ax - 350}px, ${ay - 350}px, 0) scale(${(intro ? 1 + 1.6 * pop : 0.45) * (portrait ? camFit * 1.4 : 1)})`;
 
       // ---- Prompt, headline, HUD -------------------------------------------
       const cue = range(p, 0, 0.06);
@@ -296,7 +355,7 @@ export function Hero() {
       <div className="sticky top-0 h-screen-s overflow-hidden bg-ink">
         {/* The stage: every layer shares one 1764×891 coordinate space, scaled to cover the screen. */}
         <div ref={stageRef} aria-hidden="true" className="absolute top-0 left-0 origin-top-left isolate will-change-transform" style={{width: IMG.w, height: IMG.h}}>
-          <img src="/hero/bg.jpg" alt="" width={IMG.w} height={IMG.h} decoding="async" className={layer} />
+          <img ref={bgRef} src="/hero/bg.jpg" alt="" width={IMG.w} height={IMG.h} decoding="async" className={layer} />
 
           {/* The opening scene: a film studio at sunset. */}
           <div ref={studioRef} className={layer} style={{width: IMG.w, height: IMG.h, transformOrigin: `${STUDIO_LENS.x}px ${STUDIO_LENS.y}px`}}>

@@ -9,8 +9,8 @@ import {onFrame} from '../lib/scroll';
  * scroll. A video plays with sound while the pointer is over it (or after a tap
  * on touch screens), one at a time. Each card shows only its shoot category.
  *
- * From `md` up every card has the same height and keeps its own aspect ratio;
- * on phones every card is the same box and wide footage is letterboxed.
+ * Every card is the same upright frame. Landscape footage is shown whole in the
+ * middle of it, over a blurred copy of its own cover so the frame stays full.
  */
 
 const SECTION_VH = 640;
@@ -142,8 +142,9 @@ export function Showreel() {
                     if (touch && activeRef.current === i) stop();
                     else play(i);
                   }}
-                  className={`relative block ring-1 transition-[box-shadow] duration-500 ${active === i ? 'shadow-[0_0_60px_-12px_rgb(240_180_41/0.55)] ring-gold/70' : 'ring-white/10'} aspect-[9/16] w-[min(68vw,34svh)] cursor-pointer overflow-hidden rounded-[8px] bg-black md:h-[min(62svh,36vw)] md:w-auto ${item.wide ? 'md:aspect-video' : ''}`}
+                  className={`relative block ring-1 transition-[box-shadow] duration-500 ${active === i ? 'shadow-[0_0_60px_-12px_rgb(240_180_41/0.55)] ring-gold/70' : 'ring-white/10'} aspect-[9/16] w-[min(68vw,34svh)] cursor-pointer overflow-hidden rounded-[8px] bg-black md:h-[min(62svh,36vw)] md:w-auto`}
                 >
+                  {item.wide && <span aria-hidden="true" className="absolute inset-0 scale-125 bg-cover bg-center blur-xl brightness-[0.55]" style={{backgroundImage: `url(${item.poster})`}} />}
                   <video
                     ref={(el) => {
                       videoRefs.current[i] = el;
