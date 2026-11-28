@@ -21,8 +21,9 @@ import {onFrame} from '../lib/scroll';
  *   glow     the beam's light, drawn above the camera so it leaves the lens itself
  *   bloom    a soft flash on the lens
  *
- * The lens is the one fixed point: every camera cut-out is placed with its lens on
- * the same anchor, and the beam is drawn from that anchor, so the beam always
+ * The camera sits on a stand that never moves. It turns about a pivot just above
+ * the stand, so its lens swings along a semicircle; every camera cut-out is placed
+ * with its lens on that point and the beam is drawn from it, so the beam always
  * begins at the lens.
  *
  *   0.00 – 0.26  intro: the studio pushes in, the camera pops out (opaque, under a flash)
@@ -56,11 +57,62 @@ const ROLL_TO = 118;
 /** How thin the roll gets at the very top, where the two pictures change places. */
 const ROLL_MIN = 0.34;
 
-/** The studio camera's lens in the studio image, and where the hero camera rests. */
+/** The studio camera's lens in the studio image. */
 const STUDIO_LENS = {x: 350, y: 320};
-const REST = {x: 1065, y: 620};
+/** The fixed point the camera turns about, on the landscape stage, and its size there. */
+const PIVOT = {x: 882, y: 545};
+const CAM_SCALE = 0.8;
+/** In the cut-out: lens distance from the pivot, and the pivot's height above the stand head. */
+const REACH = 217;
+const HEAD_DROP = 152;
+/** Cuts off the blurred reflection under the camera, so it sits cleanly on the stand. */
+const CUT = 'linear-gradient(to bottom, #000 80.4%, transparent 82%)';
+
 /** Beam angle (screen degrees: 0 = right, −90 = up, −180 = left) at each headline spot. */
 const PHI = [0, -27, -90, -139, -180];
+
+/** The tripod: head plate, centre column and three braced legs. Its top centre is (200, 0). */
+function Stand() {
+  return (
+    <svg width="400" height="330" viewBox="0 0 400 330" fill="none">
+      <defs>
+        <linearGradient id="stand-metal" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stopColor="#0b0b0c" />
+          <stop offset="0.28" stopColor="#4a3a28" />
+          <stop offset="0.5" stopColor="#1c1b1b" />
+          <stop offset="0.8" stopColor="#6b4a24" />
+          <stop offset="1" stopColor="#0b0b0c" />
+        </linearGradient>
+        <linearGradient id="stand-fade" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0.7" stopColor="#fff" />
+          <stop offset="1" stopColor="#fff" stopOpacity="0" />
+        </linearGradient>
+        <mask id="stand-mask">
+          <rect width="400" height="330" fill="url(#stand-fade)" />
+        </mask>
+      </defs>
+      <g mask="url(#stand-mask)">
+        {/* Legs, behind the hub: two out to the sides and one towards the viewer. */}
+        <path d="M184 92 70 330M216 92 330 330" stroke="#17161a" strokeWidth="17" strokeLinecap="round" />
+        <path d="M181 92 67 330M213 92 327 330" stroke="#8a6330" strokeOpacity="0.55" strokeWidth="2.5" />
+        <path d="M200 96V330" stroke="#222024" strokeWidth="20" />
+        <path d="M194 96V330" stroke="#8a6330" strokeOpacity="0.5" strokeWidth="2.5" />
+        <path d="M126 214 200 188 274 214" stroke="#2a272a" strokeWidth="6" />
+        {/* Centre column, hub, and the head the camera rests on. */}
+        <rect x="186" y="26" width="28" height="68" fill="url(#stand-metal)" />
+        <rect x="170" y="80" width="60" height="24" rx="8" fill="url(#stand-metal)" />
+        <ellipse cx="200" cy="30" rx="40" ry="15" fill="url(#stand-metal)" />
+        <rect x="128" y="0" width="144" height="19" rx="6" fill="url(#stand-metal)" />
+        <path d="M134 1.5h132" stroke="#f0b429" strokeOpacity="0.55" strokeWidth="1.5" />
+        {/* Pan handle and locking knobs. */}
+        <path d="M232 32 316 82" stroke="#1d1c1f" strokeWidth="9" strokeLinecap="round" />
+        <path d="M296 70 320 84" stroke="#0e0e10" strokeWidth="14" strokeLinecap="round" />
+        <circle cx="164" cy="32" r="9" fill="#17161a" stroke="#8a6330" strokeOpacity="0.7" />
+        <circle cx="200" cy="92" r="6" fill="#f0b429" fillOpacity="0.7" />
+      </g>
+    </svg>
+  );
+}
 
 /** Headline spot at each of those angles: centre as a fraction of the screen, plus scale. */
 const KF = [
@@ -133,6 +185,7 @@ export function Hero() {
   const rootRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const bgRef = useRef<HTMLImageElement>(null);
+  const standRef = useRef<HTMLDivElement>(null);
   const studioRef = useRef<HTMLDivElement>(null);
   const dimRef = useRef<HTMLDivElement>(null);
   const scenesRef = useRef<HTMLCanvasElement>(null);
@@ -214,22 +267,24 @@ export function Hero() {
       // Upright phone: layers are in screen pixels. Otherwise: the scaled stage.
       const portrait = W < 900 && vh > W;
       const fit = Math.max(W / IMG.w, vh / IMG.h);
-      // How big the camera cut-outs are, in the units the layers use.
-      const camFit = portrait ? Math.min((W * 0.62) / 577, (vh * 0.3) / 545) : 1;
-      const camScale = portrait ? camFit * lerp(1.15, 1, glide) : intro ? Math.min(1, 0.578 * zoom) : 1;
-      // The lens travels right to left along a shallow arc; the beam leaves from it.
-      const restX = (t: number) => (portrait ? W * (0.5 + 0.18 * Math.cos(Math.PI * t)) : 882 + 183 * Math.cos(Math.PI * t));
-      const restY = (t: number) => (portrait ? vh * (0.68 - 0.08 * Math.sin(Math.PI * t)) : 620 - 150 * Math.sin(Math.PI * t));
+      // How big the camera cut-outs are, in the units the layers use, and where it turns.
+      const camFit = portrait ? Math.min((W * 0.46) / 441, (vh * 0.3) / 545) : CAM_SCALE;
+      const pivot = portrait ? {x: W / 2, y: vh * 0.7} : PIVOT;
+      const camScale = portrait ? camFit * lerp(1.15, 1, glide) : lerp(Math.min(1, 0.578 * zoom), camFit, glide);
       // Where the studio camera's lens is on a phone screen.
       const studioX = clamp(W / 2 - STUDIO_LENS.x * fit, W - IMG.w * fit, 0) + STUDIO_LENS.x * fit;
       const studioY = (vh - IMG.h * fit) / 2 + STUDIO_LENS.y * fit;
-      const ax = intro ? lerp(portrait ? studioX : STUDIO_LENS.x, portrait ? restX(0) : REST.x, glide) : restX(s);
-      const ay = intro ? lerp(portrait ? studioY : STUDIO_LENS.y, portrait ? restY(0) : REST.y, glide) : restY(s);
+      // The lens swings on a semicircle about the fixed pivot; the beam leaves from it.
+      const reach = REACH * camFit;
+      const lensX = pivot.x + reach * Math.cos(theta * DEG);
+      const lensY = pivot.y + reach * Math.sin(theta * DEG);
+      const ax = intro ? lerp(portrait ? studioX : STUDIO_LENS.x, pivot.x + reach, glide) : lensX;
+      const ay = intro ? lerp(portrait ? studioY : STUDIO_LENS.y, pivot.y, glide) : lensY;
       const beam = range(q, 0, 0.07) * (1 - range(q, 0.93, 1));
 
       // ---- Stage: scaled to cover the screen, or laid out 1:1 on a phone ------
       const view: View = portrait ? {w: W, h: vh, k: 1} : {w: IMG.w, h: IMG.h, k: CS};
-      const ox = portrait ? 0 : W < 900 ? clamp(W / 2 - ax * fit, W - IMG.w * fit, 0) : (W - IMG.w * fit) / 2;
+      const ox = portrait ? 0 : (W - IMG.w * fit) / 2;
       const oy = portrait ? 0 : (vh - IMG.h * fit) / 2;
       stageRef.current!.style.transform = portrait ? 'none' : `translate3d(${ox}px, ${oy}px, 0) scale(${fit})`;
       for (const el of [stageRef.current!, bgRef.current!, dimRef.current!, scenesRef.current!, glowRef.current!]) {
@@ -265,7 +320,7 @@ export function Hero() {
         if (portrait) {
           // The panorama fills the height above the lens and pans with the beam,
           // from the park (right), through the city, to the mountain (left).
-          const height = ay + 12;
+          const height = pivot.y - reach * 0.6;
           const width = (height * IMG.w) / IMG.h;
           // The reveal stays aimed upwards, so the whole picture shows even when the beam is low.
           const aim = clamp(theta, -122, -58);
@@ -284,6 +339,11 @@ export function Hero() {
           drawWedge(glowCtx, view, ax, ay, theta, 15, 9, null);
         }
       }
+
+      // The stand arrives with the camera and then never moves.
+      const stand = standRef.current!;
+      stand.style.opacity = String(smoothstep(range(p, 0.17, 0.26)));
+      stand.style.transform = `translate3d(${pivot.x - 200 * camFit}px, ${pivot.y + HEAD_DROP * camFit}px, 0) scale(${camFit})`;
 
       // The original camera photo, turned about its lens so it always points straight along
       // the beam. At the top of the arc it rolls over about its own lens axis. Only one
@@ -366,6 +426,10 @@ export function Hero() {
           {/* One merged backdrop, drawn through the beam's wedge. */}
           <canvas ref={scenesRef} width={Math.round(IMG.w * CS)} height={Math.round(IMG.h * CS)} className={`${layer} mix-blend-screen`} style={{width: IMG.w, height: IMG.h, opacity: 0}} />
 
+          <div ref={standRef} className={`${layer} origin-top-left`} style={{opacity: 0}}>
+            <Stand />
+          </div>
+
           {/* The camera: both pictures registered on the lens. */}
           {SPRITES.map((sp, i) => (
             <img
@@ -380,7 +444,7 @@ export function Hero() {
               decoding="async"
               fetchPriority={i === 0 ? 'high' : 'auto'}
               className={layer}
-              style={{opacity: 0, transformOrigin: `${sp.lx}px ${sp.ly}px`}}
+              style={{opacity: 0, transformOrigin: `${sp.lx}px ${sp.ly}px`, maskImage: CUT, WebkitMaskImage: CUT}}
             />
           ))}
 
