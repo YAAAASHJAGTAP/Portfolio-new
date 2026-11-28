@@ -65,54 +65,8 @@ const CAM_SCALE = 0.8;
 /** In the cut-out: lens distance from the pivot, and the pivot's height above the stand head. */
 const REACH = 217;
 const HEAD_DROP = 152;
-/** Cuts off the blurred reflection under the camera, so it sits cleanly on the stand. */
-const CUT = 'linear-gradient(to bottom, #000 80.4%, transparent 82%)';
-
 /** Beam angle (screen degrees: 0 = right, −90 = up, −180 = left) at each headline spot. */
 const PHI = [0, -27, -90, -139, -180];
-
-/** The tripod: head plate, centre column and three braced legs. Its top centre is (200, 0). */
-function Stand() {
-  return (
-    <svg width="400" height="330" viewBox="0 0 400 330" fill="none">
-      <defs>
-        <linearGradient id="stand-metal" x1="0" y1="0" x2="1" y2="0">
-          <stop offset="0" stopColor="#0b0b0c" />
-          <stop offset="0.28" stopColor="#4a3a28" />
-          <stop offset="0.5" stopColor="#1c1b1b" />
-          <stop offset="0.8" stopColor="#6b4a24" />
-          <stop offset="1" stopColor="#0b0b0c" />
-        </linearGradient>
-        <linearGradient id="stand-fade" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0.7" stopColor="#fff" />
-          <stop offset="1" stopColor="#fff" stopOpacity="0" />
-        </linearGradient>
-        <mask id="stand-mask">
-          <rect width="400" height="330" fill="url(#stand-fade)" />
-        </mask>
-      </defs>
-      <g mask="url(#stand-mask)">
-        {/* Legs, behind the hub: two out to the sides and one towards the viewer. */}
-        <path d="M184 92 70 330M216 92 330 330" stroke="#17161a" strokeWidth="17" strokeLinecap="round" />
-        <path d="M181 92 67 330M213 92 327 330" stroke="#8a6330" strokeOpacity="0.55" strokeWidth="2.5" />
-        <path d="M200 96V330" stroke="#222024" strokeWidth="20" />
-        <path d="M194 96V330" stroke="#8a6330" strokeOpacity="0.5" strokeWidth="2.5" />
-        <path d="M126 214 200 188 274 214" stroke="#2a272a" strokeWidth="6" />
-        {/* Centre column, hub, and the head the camera rests on. */}
-        <rect x="186" y="26" width="28" height="68" fill="url(#stand-metal)" />
-        <rect x="170" y="80" width="60" height="24" rx="8" fill="url(#stand-metal)" />
-        <ellipse cx="200" cy="30" rx="40" ry="15" fill="url(#stand-metal)" />
-        <rect x="128" y="0" width="144" height="19" rx="6" fill="url(#stand-metal)" />
-        <path d="M134 1.5h132" stroke="#f0b429" strokeOpacity="0.55" strokeWidth="1.5" />
-        {/* Pan handle and locking knobs. */}
-        <path d="M232 32 316 82" stroke="#1d1c1f" strokeWidth="9" strokeLinecap="round" />
-        <path d="M296 70 320 84" stroke="#0e0e10" strokeWidth="14" strokeLinecap="round" />
-        <circle cx="164" cy="32" r="9" fill="#17161a" stroke="#8a6330" strokeOpacity="0.7" />
-        <circle cx="200" cy="92" r="6" fill="#f0b429" fillOpacity="0.7" />
-      </g>
-    </svg>
-  );
-}
 
 /** Headline spot at each of those angles: centre as a fraction of the screen, plus scale. */
 const KF = [
@@ -185,7 +139,7 @@ export function Hero() {
   const rootRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const bgRef = useRef<HTMLImageElement>(null);
-  const standRef = useRef<HTMLDivElement>(null);
+  const standRef = useRef<HTMLImageElement>(null);
   const studioRef = useRef<HTMLDivElement>(null);
   const dimRef = useRef<HTMLDivElement>(null);
   const scenesRef = useRef<HTMLCanvasElement>(null);
@@ -343,7 +297,7 @@ export function Hero() {
       // The stand arrives with the camera and then never moves.
       const stand = standRef.current!;
       stand.style.opacity = String(smoothstep(range(p, 0.17, 0.26)));
-      stand.style.transform = `translate3d(${pivot.x - 200 * camFit}px, ${pivot.y + HEAD_DROP * camFit}px, 0) scale(${camFit})`;
+      stand.style.transform = `translate3d(${pivot.x - 260 * camFit}px, ${pivot.y + HEAD_DROP * camFit}px, 0) scale(${camFit})`;
 
       // The original camera photo, turned about its lens so it always points straight along
       // the beam. At the top of the arc it rolls over about its own lens axis. Only one
@@ -426,9 +380,8 @@ export function Hero() {
           {/* One merged backdrop, drawn through the beam's wedge. */}
           <canvas ref={scenesRef} width={Math.round(IMG.w * CS)} height={Math.round(IMG.h * CS)} className={`${layer} mix-blend-screen`} style={{width: IMG.w, height: IMG.h, opacity: 0}} />
 
-          <div ref={standRef} className={`${layer} origin-top-left`} style={{opacity: 0}}>
-            <Stand />
-          </div>
+          {/* The tripod never moves; the camera turns above it. */}
+          <img ref={standRef} src="/hero/tripod.webp" alt="" width={520} height={440} decoding="async" className={`${layer} origin-top-left`} style={{opacity: 0}} />
 
           {/* The camera: both pictures registered on the lens. */}
           {SPRITES.map((sp, i) => (
@@ -444,7 +397,7 @@ export function Hero() {
               decoding="async"
               fetchPriority={i === 0 ? 'high' : 'auto'}
               className={layer}
-              style={{opacity: 0, transformOrigin: `${sp.lx}px ${sp.ly}px`, maskImage: CUT, WebkitMaskImage: CUT}}
+              style={{opacity: 0, transformOrigin: `${sp.lx}px ${sp.ly}px`}}
             />
           ))}
 

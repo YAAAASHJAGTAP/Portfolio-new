@@ -9,11 +9,12 @@ import {onFrame} from '../lib/scroll';
  * scroll. A video plays with sound while the pointer is over it (or after a tap
  * on touch screens), one at a time. Each card shows only its shoot category.
  *
- * Each video keeps its own shape: upright ones in a 9:16 frame, landscape ones in
- * a 16:9 frame of exactly the same size, turned on its side.
+ * Every video is the same height, so they line up top and bottom. Upright ones
+ * are 9:16 and landscape ones 16:9, which makes them wider: scrolling slides
+ * them across the screen.
  */
 
-const SECTION_VH = 640;
+const SECTION_VH = 760;
 
 export function Showreel() {
   const rootRef = useRef<HTMLElement>(null);
@@ -127,7 +128,7 @@ export function Showreel() {
 
         {/* The window the cards slide through; they fade out at its left edge. */}
         <div className="mt-8 w-full overflow-hidden md:mt-0 md:min-w-0 md:flex-1 md:[mask-image:linear-gradient(to_right,transparent,black_2.5rem)]">
-          <ol ref={trackRef} className="flex w-max items-start [--long:min(120vw,60svh)] md:[--long:min(62svh,36vw)] gap-5 pl-4 will-change-transform sm:pl-6 md:gap-6 md:pl-10">
+          <ol ref={trackRef} className="flex w-max items-start [--long:min(80vw,46svh)] md:[--long:min(62svh,36vw)] gap-5 pl-4 will-change-transform sm:pl-6 md:gap-6 md:pl-10">
             {reel.items.map((item, i) => (
               <li key={item.video} className={`flex shrink-0 flex-col transition-opacity duration-500 ${active !== -1 && active !== i ? 'opacity-35' : 'opacity-100'}`}>
                 {/* One row height for every card, so the labels line up. */}
@@ -144,7 +145,7 @@ export function Showreel() {
                     if (touch && activeRef.current === i) stop();
                     else play(i);
                   }}
-                  className={`relative block ring-1 transition-[box-shadow] duration-500 ${active === i ? 'shadow-[0_0_60px_-12px_rgb(240_180_41/0.55)] ring-gold/70' : 'ring-white/10'} cursor-pointer overflow-hidden rounded-[8px] bg-black ${item.wide ? 'aspect-video w-[min(var(--long),88vw)]' : 'aspect-[9/16] h-[var(--long)]'}`}
+                  className={`relative block ring-1 transition-[box-shadow] duration-500 ${active === i ? 'shadow-[0_0_60px_-12px_rgb(240_180_41/0.55)] ring-gold/70' : 'ring-white/10'} cursor-pointer overflow-hidden rounded-[8px] bg-black h-[var(--long)] ${item.wide ? 'aspect-video' : 'aspect-[9/16]'}`}
                 >
                   <video
                     ref={(el) => {
