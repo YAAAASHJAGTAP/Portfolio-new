@@ -7,8 +7,8 @@ import {onFrame} from '../lib/scroll';
 /**
  * The reel. The section pins and a row of videos slides sideways with the
  * scroll. With a mouse, a video plays while the pointer is over it. On phones the
- * video nearest the middle of the screen plays by itself, and a tap turns its
- * sound off or on. Only one plays at a time. Each card shows only its shoot category.
+ * video nearest the middle of the screen plays by itself, with no tap: it starts
+ * muted, which iOS and Android allow, and a tap turns its sound on or off. Only one plays at a time. Each card shows only its shoot category.
  *
  * Every video is the same height, so they line up top and bottom. Upright ones
  * are 9:16 and landscape ones 16:9, which makes them wider: scrolling slides
@@ -24,8 +24,11 @@ export function Showreel() {
   const trackRef = useRef<HTMLOListElement>(null);
   const videoRefs = useRef<(HTMLVideoElement | null)[]>([]);
   const activeRef = useRef(-1);
-  /** Turned off when a phone visitor taps to mute, so later videos stay quiet too. */
-  const soundRef = useRef(true);
+  /**
+   * Whether videos should have sound. Phones begin without it: asking for sound
+   * before a tap makes them refuse to play at all. A tap turns it on.
+   */
+  const soundRef = useRef(!window.matchMedia(AUTO).matches);
   const barRef = useRef<HTMLSpanElement>(null);
   const countRef = useRef<HTMLSpanElement>(null);
   const [active, setActive] = useState(-1);
@@ -48,6 +51,10 @@ export function Showreel() {
     activeRef.current = i;
     setActive(i);
     v.muted = !soundRef.current;
+    // Have the neighbours ready, so the next one starts without a wait.
+    for (const next of [videoRefs.current[i - 1], videoRefs.current[i + 1]]) {
+      if (next) next.preload = 'auto';
+    }
     v.play()
       .then(() => setBlocked(v.muted))
       .catch((err: DOMException) => {
@@ -87,6 +94,7 @@ export function Showreel() {
   useEffect(() => {
     let lastKey = '';
     let lastY = -1;
+    let lastCheck = 0;
     const auto = window.matchMedia(AUTO);
     const followCentre = (rect: DOMRect, vh: number) => {
       const onStage = rect.top < vh * 0.35 && rect.bottom > vh * 0.65;
@@ -105,9 +113,10 @@ export function Showreel() {
           best = i;
         }
       });
-      if (best !== activeRef.current) play(best);
+      // Also try again if the centred video has not started (still loading, or refused).
+      if (best !== activeRef.current || videoRefs.current[best]?.paused) play(best);
     };
-    return onFrame(() => {
+    return onFrame((time) => {
       const root = rootRef.current;
       const track = trackRef.current;
       if (!root || !track) return;
@@ -127,8 +136,9 @@ export function Showreel() {
       const n = Math.round(clamp(k) * (reel.items.length - 1)) + 1;
       countRef.current!.textContent = String(n).padStart(2, '0');
       }
-      if (auto.matches && window.scrollY !== lastY) {
+      if (auto.matches && (window.scrollY !== lastY || time - lastCheck > 500)) {
         lastY = window.scrollY;
+        lastCheck = time;
         followCentre(rect, vh);
       }
     });
@@ -194,6 +204,10 @@ export function Showreel() {
                   <video
                     ref={(el) => {
                       videoRefs.current[i] = el;
+                      if (!el) return;
+                      // Phone browsers look for these in the markup before allowing autoplay.
+                      el.setAttribute('webkit-playsinline', '');
+                      if (window.matchMedia(AUTO).matches) el.setAttribute('muted', '');
                     }}
                     src={item.video}
                     poster={item.poster}
